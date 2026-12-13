@@ -30,6 +30,8 @@ static int nkids;
 static NOTIFYICONDATAW nid;
 static int fresh, top;
 static WCHAR freshName[64];
+static HICON baseIcon, badgeIcon, bigIcon;
+static int badgeN;
 
 #ifdef _MSC_VER
 #pragma function(memset)
@@ -441,7 +443,7 @@ static void Theme(void) {
       typedef void (WINAPI* Flush)(void);
       SetMode setMode = (SetMode)GetProcAddress(ux, MAKEINTRESOURCEA(135));
       Flush flush = (Flush)GetProcAddress(ux, MAKEINTRESOURCEA(136));
-      if (setMode && flush) { setMode(dark ? 2 : 3); flush(); }  
+      if (setMode && flush) { setMode(dark ? 2 : 3); flush(); }
     }
   }
   Frame(wnd);
@@ -494,7 +496,7 @@ static LRESULT CALLBACK Pop(HWND h, UINT m, WPARAM w, LPARAM l) {
   if (m == WM_DRAWITEM) { DrawButton((DRAWITEMSTRUCT*)l); return TRUE; }
   if (m == WM_COMMAND || m == WM_CLOSE) {
     int id = m == WM_CLOSE ? IDCANCEL : LOWORD(w);
-    if (id == IDOK) id = GetDlgCtrlID(GetFocus());   
+    if (id == IDOK) id = GetDlgCtrlID(GetFocus());
     if (id != 10 && id != 11 && id != IDCANCEL) return 0;
     answer = id == 10;
     if (h == toast) { toast = 0; if (answer) Show(); }
@@ -537,20 +539,91 @@ static BOOL Confirm(const WCHAR* name) {
   return answer;
 }
 
+static HICON MakeBadge(int n) {
+  static const BYTE g[11][5] = {
+    { 7,5,5,5,7 },{ 2,6,2,2,7 },{ 7,1,7,4,7 },{ 7,1,7,1,7 },{ 5,5,7,1,1 },
+    { 7,4,7,1,7 },{ 7,4,7,5,7 },{ 7,1,1,1,1 },{ 7,5,7,5,7 },{ 7,5,7,1,7 },{ 0,2,7,2,0 } };
+  int sz = GetSystemMetrics(SM_CXSMICON), u = (sz + 8) / 16, x, y, k;
+  int idx[2], cnt, tw, H, W, x0, y0, tx, ty;
+  BITMAPINFO bi; DWORD* px = 0; HDC dc = CreateCompatibleDC(0);
+  HBITMAP col, mask; ICONINFO ii; HICON out = 0; HGDIOBJ old;
+
+  if (u < 1) u = 1;
+  if (n > 9) { idx[0] = 9; idx[1] = 10; cnt = 2; }
+  else { idx[0] = n; cnt = 1; }
+  tw = cnt * 3 * u + (cnt - 1) * u;
+  H = 5 * u + 6; W = tw + 6; if (W < H) W = H;
+  x0 = sz - W; y0 = sz - H;
+  tx = x0 + (W - tw) / 2; ty = y0 + (H - 5 * u) / 2;
+
+  memset(&bi, 0, sizeof bi);
+  bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+  bi.bmiHeader.biWidth = sz; bi.bmiHeader.biHeight = -sz;
+  bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+  col = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void**)&px, 0, 0);
+  if (!col) { DeleteDC(dc); return 0; }
+  old = SelectObject(dc, col);
+  DrawIconEx(dc, 0, 0, baseIcon, sz, sz, 0, 0, DI_NORMAL);
+  GdiFlush();
+
+  for (y = y0; y < sz; y++) for (x = x0; x < sz; x++) {
+    int px2 = 2 * x + 1, py2 = 2 * y + 1;
+    int c1 = 2 * x0 + H, c2 = 2 * (x0 + W) - H, cy = 2 * y0 + H;
+    int dx = px2 < c1 ? c1 - px2 : px2 > c2 ? px2 - c2 : 0, dy = py2 - cy;
+    if (dx * dx + dy * dy <= H * H) px[y * sz + x] = 0xFFE81123;
+  }
+  for (k = 0; k < cnt; k++) {
+    int row, bit, gx = tx + k * 4 * u;
+    for (row = 0; row < 5; row++) for (bit = 0; bit < 3; bit++)
+      if (g[idx[k]][row] & (4 >> bit)) {
+        int a, b;
+        for (b = 0; b < u; b++) for (a = 0; a < u; a++) {
+          int X = gx + bit * u + a, Y = ty + row * u + b;
+          if (X >= 0 && X < sz && Y >= 0 && Y < sz) px[Y * sz + X] = 0xFFFFFFFF;
+        }
+      }
+  }
+
+  mask = CreateBitmap(sz, sz, 1, 1, 0);
+  ii.fIcon = TRUE; ii.xHotspot = ii.yHotspot = 0; ii.hbmMask = mask; ii.hbmColor = col;
+  out = CreateIconIndirect(&ii);
+  SelectObject(dc, old); DeleteObject(col); DeleteObject(mask); DeleteDC(dc);
+  return out;
+}
+
+static void UpdateTray(void) {
+  if (updates) {
+    int n = updates > 9 ? 10 : updates;
+    if (!badgeIcon || badgeN != n) {
+      if (badgeIcon) DestroyIcon(badgeIcon);
+      badgeIcon = MakeBadge(n); badgeN = n;
+    }
+  }
+  nid.hIcon = updates && badgeIcon ? badgeIcon : baseIcon;
+  if (updates) wsprintfW(nid.szTip, L"7-Zip plugin manager - %d update%s", updates, updates == 1 ? L"" : L"s");
+  else lstrcpyW(nid.szTip, L"7-Zip plugin manager");
+  nid.uFlags = NIF_ICON | NIF_TIP;
+  Shell_NotifyIconW(NIM_MODIFY, &nid);
+  nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+}
+
 static void Notify(void) {
   int i;
-  if (toast) DestroyWindow(toast);
   for (i = 0; i < count; i++) if (rows[i].old) break;
   if (i == count && !fresh) return;
   if (i < count) {
-    lstrcpyW(popTitle, L"Plugin update available");
-    wsprintfW(popText, L"%.60s %.31s is ready to install.", P[i].name, P[i].ver);
+    lstrcpyW(nid.szInfoTitle, L"Plugin update available");
+    wsprintfW(nid.szInfo, L"%.60s %.31s is ready to install.", P[i].name, P[i].ver);
   }
   else {
-    lstrcpyW(popTitle, L"New plugin available");
-    wsprintfW(popText, L"%.60s can now be installed.", freshName);
+    lstrcpyW(nid.szInfoTitle, L"New plugin available");
+    wsprintfW(nid.szInfo, L"%.60s can now be installed.", freshName);
   }
-  toast = Popup(L"View", L"Later", TRUE);
+  nid.uFlags = NIF_INFO;
+  nid.hBalloonIcon = bigIcon;
+  nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+  Shell_NotifyIconW(NIM_MODIFY, &nid);
+  nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
 }
 
 static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -587,13 +660,13 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return 0;
   case WM_LBUTTONUP: ReleaseCapture(); return 0;
   case WM_DONE:
-    busy = 0; Build((BOOL)w);
+    busy = 0; Build((BOOL)w); UpdateTray();
     if (fresh || (updates && !IsWindowVisible(h))) Notify();
     return 0;
   case WM_TIMER: Start(L""); return 0;
   case WM_SHOWME: Show(); return 0;
   case WM_TRAY:
-    if (l == WM_LBUTTONUP || l == WM_LBUTTONDBLCLK) Show();
+    if (l == WM_LBUTTONUP || l == WM_LBUTTONDBLCLK || l == NIN_BALLOONUSERCLICK) Show();
     else if (l == WM_RBUTTONUP) {
       HMENU menu = CreatePopupMenu(); POINT pt; int c;
       AppendMenuW(menu, 0, 1, L"Open"); AppendMenuW(menu, 0, 2, L"Check now"); AppendMenuW(menu, 0, 3, L"Exit");
@@ -619,14 +692,16 @@ void WINAPI WinEntry(void) {
     Elevated(argv[1], argc > 2 ? argv[2] : L"");
     ExitProcess(0);
   }
-  CreateMutexW(0, FALSE, L"PluginMgrOne");
-  if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    PostMessageW(FindWindowW(L"PluginMgr", 0), WM_SHOWME, 0, 0);
-    ExitProcess(0);
+  {
+    CreateMutexW(0, FALSE, L"PluginMgrOne");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+      PostMessageW(FindWindowW(L"PluginMgr", 0), WM_SHOWME, 0, 0);
+      ExitProcess(0);
+    }
   }
   memset(&wc, 0, sizeof wc);
   wc.lpfnWndProc = Proc; wc.hInstance = GetModuleHandleW(0); wc.lpszClassName = L"PluginMgr";
-  wc.hCursor = LoadCursorW(0, (LPCWSTR)IDC_ARROW); 
+  wc.hCursor = LoadCursorW(0, (LPCWSTR)IDC_ARROW);
   wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
   wc.hbrBackground = 0;
   RegisterClassW(&wc);
@@ -636,11 +711,17 @@ void WINAPI WinEntry(void) {
     CW_USEDEFAULT, CW_USEDEFAULT, 486, 200, 0, 0, wc.hInstance, 0);
   Theme();
   nid.cbSize = sizeof nid; nid.hWnd = wnd; nid.uID = 1; nid.uCallbackMessage = WM_TRAY;
-  nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; nid.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
+  nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  baseIcon = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+    GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+  nid.hIcon = baseIcon;
+  bigIcon = (HICON)LoadImageW(wc.hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON,
+    GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
   lstrcpyW(nid.szTip, L"7-Zip plugin manager");
   Shell_NotifyIconW(NIM_ADD, &nid);
   Load(TRUE);
   Build(TRUE);
+  UpdateTray();
   if (!(argc > 1 && !lstrcmpW(argv[1], L"/tray"))) ShowWindow(wnd, SW_SHOW);
   SetTimer(wnd, 1, 30 * 60 * 1000, 0);
   Start(L"");
