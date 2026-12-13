@@ -31,3 +31,4 @@ Plugins are downloaded from the [latest release](https://github.com/DevX-Cipher/
 | PyInstaller | Open, edit and build Python executables | [View source](https://github.com/DevX-Cipher/7zip-plugin/tree/main/PyInstaller/src) |
 | RPAHandler | Open Ren'Py RPA archives | [View source](https://github.com/DevX-Cipher/7zip-plugin/tree/main/RPAHandler/src) |
 | UPXX64 | Open UPX-packed executables | [View source](https://github.com/DevX-Cipher/7zip-plugin/tree/main/UPXHandler/src) |
+| Switch | Open switch files xci nro nca nsp | [View source](https://github.com/DevX-Cipher/7zip-plugin/tree/main/Switch/src) |
