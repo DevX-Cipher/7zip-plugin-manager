@@ -9,7 +9,7 @@
 
 #define REPO L"DevX-Cipher/7zip-plugin"
 #define API_URL  L"https://api.github.com/repos/" REPO L"/releases/latest"
-#define DESC_URL L"https://raw.githubusercontent.com/" REPO L"/HEAD/plugin.txt"
+#define DESC_URL L"https://raw.githubusercontent.com/" REPO L"/HEAD/plugins.txt"
 #define DL_PREFIX L"https://github.com/" REPO L"/releases/download/"
 #ifndef BCRYPT_SHA256_ALG_HANDLE
 #define BCRYPT_SHA256_ALG_HANDLE ((BCRYPT_ALG_HANDLE)0x00000041)
@@ -181,14 +181,17 @@ static BOOL Load(BOOL cached) {
   if (Fetch(DESC_URL, cached)) {
     WCHAR* q = text;
     while (*q) {
-      WCHAR* file = q, * desc = 0;
+      WCHAR* file = q, * ver = 0, * desc = 0;
       for (; *q && *q != '\n'; q++) {
         if (*q == '\r') *q = 0;
-        else if (*q == '|' && !desc) { *q = 0; desc = q + 1; }
+        else if (*q == '|' && !desc) {
+          *q = 0;
+          if (!ver) ver = q + 1; else desc = q + 1;
+        }
       }
       if (*q) *q++ = 0;
       for (i = 0; desc && i < count; i++)
-        if (!lstrcmpiW(file, P[i].file)) lstrcpynW(P[i].desc, desc, 128);
+        if (!lstrcmpiW(file, P[i].name)) lstrcpynW(P[i].desc, desc, 128);
     }
   }
   RegGetValueW(HKEY_CURRENT_USER, L"Software\\PluginMgr", L".started", RRF_RT_REG_DWORD, 0, &known, &ksz);
@@ -639,7 +642,7 @@ void WINAPI WinEntry(void) {
   Load(TRUE);
   Build(TRUE);
   if (!(argc > 1 && !lstrcmpW(argv[1], L"/tray"))) ShowWindow(wnd, SW_SHOW);
-  SetTimer(wnd, 1, 24 * 60 * 60 * 1000, 0);
+  SetTimer(wnd, 1, 30 * 60 * 1000, 0);
   Start(L"");
   while (GetMessageW(&msg, 0, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
   ExitProcess(0);
