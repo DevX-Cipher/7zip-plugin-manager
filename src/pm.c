@@ -156,13 +156,24 @@ static BOOL Load(BOOL cached) {
     lstrcpyW(x->sha, digest + 7);
     lstrcpyW(x->id, x->file);
     lstrcpyW(x->ver, tag);
+    {
+      WCHAR key[80]; const WCHAR* v = Find(text, L"\"body\":");
+      int n = 0;
+      lstrcpyW(key, L"- ");
+      lstrcpynW(key + 2, x->file, lstrlenW(x->file) - 3);
+      lstrcatW(key, L" ");
+      if (v && (v = Find(v, key)) != 0) {
+        for (; *v && *v != '\\' && *v != '"' && n < 31; v++) x->ver[n++] = *v;
+        x->ver[n] = 0;
+      }
+    }
     lstrcpynW(x->name, x->file, lstrlenW(x->file) - 3 < 64 ? lstrlenW(x->file) - 3 : 64);
     lstrcpyW(x->desc, L"7-Zip format plugin");
     x->have[0] = 0;
     PathFor(path, x->file, L"");
     if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
-      lstrcpyW(x->have, Matches(path, x->sha) ? tag : L"old");
-      if (lstrcmpW(x->have, tag)) updates++;
+      lstrcpyW(x->have, Matches(path, x->sha) ? x->ver : L"old");
+      if (lstrcmpW(x->have, x->ver)) updates++;
     }
     count++;
   }
