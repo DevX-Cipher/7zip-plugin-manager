@@ -20,7 +20,9 @@
 #define WM_TRAY (WM_APP+1)
 #define WM_DONE (WM_APP+2)
 #define WM_SHOWME (WM_APP+3)
+#define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 
+static UINT taskbarMsg;
 typedef struct { WCHAR id[68], name[64], desc[128], ver[32], file[68], url[300], sha[72], have[32]; } Plugin;
 static Plugin P[MAXP];
 static int count, updates, busy;
@@ -608,10 +610,13 @@ static void UpdateTray(void) {
 }
 
 static void Notify(void) {
+  static WCHAR told[MAXP][72];
   int i;
-  for (i = 0; i < count; i++) if (rows[i].old) break;
+  for (i = 0; i < count; i++)
+    if (rows[i].old && lstrcmpW(told[i], P[i].sha)) break;
   if (i == count && !fresh) return;
   if (i < count) {
+    lstrcpyW(told[i], P[i].sha);
     lstrcpyW(nid.szInfoTitle, L"Plugin update available");
     wsprintfW(nid.szInfo, L"%.60s %.31s is ready to install.", P[i].name, P[i].ver);
   }
@@ -626,7 +631,23 @@ static void Notify(void) {
   nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
 }
 
+static void AutoStart(BOOL on) {
+  static WCHAR exe[MAX_PATH], cmd[MAX_PATH + 16];
+  DWORD n;
+  if (!on) { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, L"PluginMgr"); return; }
+  n = GetModuleFileNameW(0, exe, MAX_PATH);
+  if (!n || n >= MAX_PATH) return;
+  wsprintfW(cmd, L"\"%s\" /tray", exe);
+  RegSetKeyValueW(HKEY_CURRENT_USER, RUN_KEY, L"PluginMgr", REG_SZ, cmd,
+    (lstrlenW(cmd) + 1) * sizeof(WCHAR));
+}
+
 static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  if (taskbarMsg && m == taskbarMsg) {
+    Shell_NotifyIconW(NIM_ADD, &nid);
+    UpdateTray();
+    return 0;
+  }
   switch (m) {
   case WM_COMMAND: {
     int id = LOWORD(w); WCHAR a[128];
@@ -661,7 +682,7 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
   case WM_LBUTTONUP: ReleaseCapture(); return 0;
   case WM_DONE:
     busy = 0; Build((BOOL)w); UpdateTray();
-    if (fresh || (updates && !IsWindowVisible(h))) Notify();
+    if (fresh || (updates && GetForegroundWindow() != h)) Notify();
     return 0;
   case WM_TIMER: Start(L""); return 0;
   case WM_SHOWME: Show(); return 0;
@@ -673,7 +694,7 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       GetCursorPos(&pt); SetForegroundWindow(h);
       c = TrackPopupMenu(menu, TPM_RETURNCMD, pt.x, pt.y, 0, h, 0);
       DestroyMenu(menu);
-      if (c == 1) Show(); else if (c == 2) Start(L""); else if (c == 3) DestroyWindow(h);
+      if (c == 1) Show(); else if (c == 2) Start(L""); else if (c == 3) { AutoStart(FALSE); DestroyWindow(h); }
     }
     return 0;
   case WM_SIZE: if (w == SIZE_MINIMIZED) ShowWindow(h, SW_HIDE); return 0;
@@ -693,12 +714,17 @@ void WINAPI WinEntry(void) {
     ExitProcess(0);
   }
   {
+    BOOL tray = argc > 1 && !lstrcmpW(argv[1], L"/tray");
     CreateMutexW(0, FALSE, L"PluginMgrOne");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-      PostMessageW(FindWindowW(L"PluginMgr", 0), WM_SHOWME, 0, 0);
+      if (!tray) PostMessageW(FindWindowW(L"PluginMgr", 0), WM_SHOWME, 0, 0);
       ExitProcess(0);
     }
   }
+  AutoStart(TRUE);
+  taskbarMsg = RegisterWindowMessageW(L"TaskbarCreated");
+  RegisterApplicationRestart(L"/tray", 8 /* RESTART_NO_REBOOT */);
+
   memset(&wc, 0, sizeof wc);
   wc.lpfnWndProc = Proc; wc.hInstance = GetModuleHandleW(0); wc.lpszClassName = L"PluginMgr";
   wc.hCursor = LoadCursorW(0, (LPCWSTR)IDC_ARROW);
@@ -723,7 +749,7 @@ void WINAPI WinEntry(void) {
   Build(TRUE);
   UpdateTray();
   if (!(argc > 1 && !lstrcmpW(argv[1], L"/tray"))) ShowWindow(wnd, SW_SHOW);
-  SetTimer(wnd, 1, 30 * 60 * 1000, 0);
+  SetTimer(wnd, 1, 5 * 60 * 1000, 0);
   Start(L"");
   while (GetMessageW(&msg, 0, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
   ExitProcess(0);
