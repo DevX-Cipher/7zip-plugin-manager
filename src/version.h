@@ -1,0 +1,1 @@
+#define APP_VER L"v999.0.0"

@@ -7,10 +7,15 @@
 #include <bcrypt.h>
 #include <dwmapi.h>
 
+#include "version.h"
+
 #define REPO L"DevX-Cipher/7zip-plugin"
 #define API_URL  L"https://api.github.com/repos/" REPO L"/releases/latest"
 #define DESC_URL L"https://raw.githubusercontent.com/" REPO L"/HEAD/plugins.txt"
 #define DL_PREFIX L"https://github.com/" REPO L"/releases/download/"
+#define APP_REPO L"DevX-Cipher/7zip-plugin-manager"
+#define APP_API L"https://api.github.com/repos/" APP_REPO L"/releases/latest"
+#define APP_DL  L"https://github.com/" APP_REPO L"/releases/download/"
 #ifndef BCRYPT_SHA256_ALG_HANDLE
 #define BCRYPT_SHA256_ALG_HANDLE ((BCRYPT_ALG_HANDLE)0x00000041)
 #endif
@@ -20,6 +25,7 @@
 #define WM_TRAY (WM_APP+1)
 #define WM_DONE (WM_APP+2)
 #define WM_SHOWME (WM_APP+3)
+#define WM_RESTART (WM_APP+4)
 #define RUN_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 
 static UINT taskbarMsg;
@@ -34,6 +40,11 @@ static int fresh, top;
 static WCHAR freshName[64];
 static HICON baseIcon, badgeIcon, bigIcon;
 static int badgeN;
+static WCHAR appVer[32], appUrl[300], appSha[72];
+static HANDLE one;
+static BOOL report;
+static int progress = -1;
+#define WM_PROGRESS (WM_APP+5)
 
 #ifdef _MSC_VER
 #pragma function(memset)
@@ -54,7 +65,12 @@ static BYTE* Download(const WCHAR* url, DWORD* len) {
     WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, 0, &status, &sz, 0) &&
     status == 200 && (buf = HeapAlloc(GetProcessHeap(), 0, cap)) != 0) {
     BOOL ok;
-    while ((ok = WinHttpReadData(r, buf + total, cap - total, &got)) && got) total += got;
+    DWORD size = 0, ssz = sizeof size;
+    WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, 0, &size, &ssz, 0);
+    while ((ok = WinHttpReadData(r, buf + total, cap - total < 4096 ? cap - total : 4096, &got)) && got) {
+      total += got;
+      if (report && size) PostMessageW(wnd, WM_PROGRESS, MulDiv(total, 100, size), 0);
+    }
     if (!ok || total >= cap) { HeapFree(GetProcessHeap(), 0, buf); buf = 0; }
   }
   if (r) WinHttpCloseHandle(r);
@@ -129,6 +145,7 @@ static BOOL Fetch(const WCHAR* url, BOOL cached) {
   text[n] = 0;
   return n > 0;
 }
+
 static BOOL Matches(const WCHAR* path, const WCHAR* sha) {
   BOOL same = FALSE; DWORD size, got = 0; BYTE* d;
   HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
@@ -144,7 +161,7 @@ static BOOL Matches(const WCHAR* path, const WCHAR* sha) {
 }
 
 static BOOL Load(BOOL cached) {
-  DWORD sz = sizeof dir, one = 1, known = 0, ksz = sizeof known;
+  DWORD sz = sizeof dir, one_ = 1, known = 0, ksz = sizeof known;
   const WCHAR* p; WCHAR tag[32], digest[80], path[MAX_PATH + 80];
   int i;
   count = updates = fresh = 0;
@@ -203,9 +220,9 @@ static BOOL Load(BOOL cached) {
     if (known && RegGetValueW(HKEY_CURRENT_USER, L"Software\\PluginMgr", P[i].file, RRF_RT_ANY, 0, 0, 0)) {
       fresh++; lstrcpyW(freshName, P[i].name);
     }
-    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\PluginMgr", P[i].file, REG_DWORD, &one, 4);
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\PluginMgr", P[i].file, REG_DWORD, &one_, 4);
   }
-  if (count) RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\PluginMgr", L".started", REG_DWORD, &one, 4);
+  if (count) RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\PluginMgr", L".started", REG_DWORD, &one_, 4);
   return count > 0;
 }
 
@@ -228,6 +245,76 @@ static BOOL Install(Plugin* x) {
   return ok;
 }
 
+static unsigned long long VerNum(const WCHAR* s) {
+  unsigned long long v = 0; int part, n;
+  if (*s == 'v') s++;
+  for (part = 0; part < 3; part++) {
+    for (n = 0; *s >= '0' && *s <= '9'; s++) n = n * 10 + *s - '0';
+    v = v << 16 | (n & 0xFFFF);
+    if (*s == '.') s++;
+  }
+  return v;
+}
+
+static BOOL CheckApp(void) {
+  DWORD len; int n; const WCHAR* p; WCHAR digest[80];
+  BYTE* raw = Download(APP_API, &len);
+  if (!raw) return FALSE;
+  n = len < TEXTMAX ? MultiByteToWideChar(CP_UTF8, 0, (char*)raw, len, text, TEXTMAX - 1) : 0;
+  text[n] = 0;
+  HeapFree(GetProcessHeap(), 0, raw);
+  p = text;
+  if (!Field(&p, L"\"tag_name\":", appVer, 32) || VerNum(appVer) <= VerNum(APP_VER) ||
+    !(p = Find(p, L"\"assets\":")) || !(p = Find(p, L"\"name\":\"pm.exe\"")) ||
+    !Field(&p, L"\"digest\":", digest, 80) || !Field(&p, L"\"browser_download_url\":", appUrl, 300) ||
+    lstrlenW(digest) != 71 || Find(appUrl, APP_DL) != appUrl + lstrlenW(APP_DL)) {
+    appVer[0] = 0; return FALSE;
+  }
+  lstrcpyW(appSha, digest + 7);
+  return TRUE;
+}
+
+static BOOL SelfUpdate(void) {
+  static WCHAR exe[MAX_PATH], tmp[MAX_PATH + 8], old[MAX_PATH + 8];
+  DWORD len, put = 0, n = GetModuleFileNameW(0, exe, MAX_PATH);
+  HANDLE f; BOOL ok = FALSE; BYTE* d;
+  if (!n || n >= MAX_PATH || !CheckApp()) return FALSE;
+  wsprintfW(tmp, L"%s.new", exe); wsprintfW(old, L"%s.old", exe);
+  report = TRUE;
+  d = Download(appUrl, &len);
+  report = FALSE;
+  if (!d) return FALSE;
+  if (HashOk(d, len, appSha)) {
+    f = CreateFileW(tmp, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+    if (f != INVALID_HANDLE_VALUE) {
+      ok = WriteFile(f, d, len, &put, 0) && put == len;
+      CloseHandle(f);
+      if (ok && (ok = MoveFileExW(exe, old, MOVEFILE_REPLACE_EXISTING)) != 0) {
+        ok = MoveFileExW(tmp, exe, 0);
+        if (!ok) MoveFileExW(old, exe, 0);
+      }
+      if (!ok) DeleteFileW(tmp);
+    }
+  }
+  HeapFree(GetProcessHeap(), 0, d);
+  return ok;
+}
+
+static BOOL RunElevated(const WCHAR* args) {
+  static WCHAR exe[MAX_PATH];
+  SHELLEXECUTEINFOW s; DWORD code = 1;
+  memset(&s, 0, sizeof s); s.cbSize = sizeof s;
+  GetModuleFileNameW(0, exe, MAX_PATH);
+  s.lpVerb = L"runas"; s.lpFile = exe; s.lpParameters = args; s.nShow = SW_SHOWNORMAL;
+  s.fMask = SEE_MASK_NOCLOSEPROCESS;
+  if (ShellExecuteExW(&s) && s.hProcess) {
+    WaitForSingleObject(s.hProcess, INFINITE);
+    GetExitCodeProcess(s.hProcess, &code);
+    CloseHandle(s.hProcess);
+  }
+  return code == 0;
+}
+
 static void Elevated(const WCHAR* verb, const WCHAR* id) {
   int i, failed = 0; WCHAR path[MAX_PATH + 80];
   if (!Load(FALSE)) failed = 1;
@@ -245,15 +332,15 @@ static void Elevated(const WCHAR* verb, const WCHAR* id) {
 }
 
 static DWORD WINAPI Worker(void* unused) {
-  if (action[0]) {
-    static WCHAR exe[MAX_PATH];
-    SHELLEXECUTEINFOW s;
-    memset(&s, 0, sizeof s); s.cbSize = sizeof s;
-    GetModuleFileNameW(0, exe, MAX_PATH);
-    s.lpVerb = L"runas"; s.lpFile = exe; s.lpParameters = action; s.nShow = SW_SHOWNORMAL;
-    s.fMask = SEE_MASK_NOCLOSEPROCESS;
-    if (ShellExecuteExW(&s) && s.hProcess) { WaitForSingleObject(s.hProcess, INFINITE); CloseHandle(s.hProcess); }
+  if (!lstrcmpW(action, L"/selfupdate")) {
+    if (SelfUpdate() || RunElevated(action)) {
+      Sleep(800);  
+      PostMessageW(wnd, WM_RESTART, 0, 0); return 0;
+    }
+    MessageBoxW(0, L"The manager could not be updated.", L"Plugin manager", MB_ICONWARNING);
   }
+  else if (action[0]) RunElevated(action);
+  CheckApp();
   PostMessageW(wnd, WM_DONE, Load(FALSE) || Load(TRUE), 0);
   return 0;
 }
@@ -380,6 +467,10 @@ static void Paint(void) {
     SelectObject(dc, fSmall); SetTextColor(dc, rows[i].old ? cWarn : cDim);
     DrawTextW(dc, rows[i].status, -1, &s, DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
   }
+  if (progress >= 0) {
+    SetRect(&s, S(12), S(40), S(12) + MulDiv(S(414), progress, 100), S(43));
+    Fill(dc, &s, cAcc);
+  }
   if (nrows > VISIBLE) {
     int track = r.bottom - S(52), h = MulDiv(track, VISIBLE, nrows);
     int y = S(46) + MulDiv(track - h, top, nrows - VISIBLE);
@@ -470,6 +561,7 @@ static void Build(BOOL ok) {
   kids[nkids++] = Make(wnd, L"Update all", 256, 10, 80, 1, 0);
   if (!updates) EnableWindow(GetDlgItem(wnd, 1), FALSE);
   kids[nkids++] = Make(wnd, L"To tray", 342, 10, 84, 3, 0);
+  if (appVer[0]) kids[nkids++] = Make(wnd, L"Update app", 84, 10, 80, 4, 1);
   for (i = 0; i < count; i++) {
     Plugin* x = &P[i]; Row* w = &rows[i];
     w->old = x->have[0] && lstrcmpW(x->have, x->ver);
@@ -604,7 +696,14 @@ static void UpdateTray(void) {
   nid.hIcon = updates && badgeIcon ? badgeIcon : baseIcon;
   if (updates) wsprintfW(nid.szTip, L"7-Zip plugin manager - %d update%s", updates, updates == 1 ? L"" : L"s");
   else lstrcpyW(nid.szTip, L"7-Zip plugin manager");
-  nid.uFlags = NIF_ICON | NIF_TIP;
+  nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  if (!Shell_NotifyIconW(NIM_MODIFY, &nid)) Shell_NotifyIconW(NIM_ADD, &nid);
+}
+
+static void Balloon(void) {
+  nid.uFlags = NIF_INFO;
+  nid.hBalloonIcon = bigIcon;
+  nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
   Shell_NotifyIconW(NIM_MODIFY, &nid);
   nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
 }
@@ -624,11 +723,7 @@ static void Notify(void) {
     lstrcpyW(nid.szInfoTitle, L"New plugin available");
     wsprintfW(nid.szInfo, L"%.60s can now be installed.", freshName);
   }
-  nid.uFlags = NIF_INFO;
-  nid.hBalloonIcon = bigIcon;
-  nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
-  Shell_NotifyIconW(NIM_MODIFY, &nid);
-  nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  Balloon();
 }
 
 static void AutoStart(BOOL on) {
@@ -654,6 +749,7 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (id == 3) ShowWindow(h, SW_HIDE);
     else if (id == 1) Start(L"/update");
     else if (id == 2) Start(L"");
+    else if (id == 4) Start(L"/selfupdate");
     else if (id >= 100 && id < 100 + count && !busy) {
       Plugin* x = &P[id - 100];
       BOOL rem = x->have[0] && !lstrcmpW(x->have, x->ver);
@@ -666,12 +762,21 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return 0;
   }
   case WM_PAINT: Paint(); return 0;
+  case WM_PROGRESS: {
+    WCHAR t[16];
+    progress = (int)w;
+    wsprintfW(t, L"%d%%", progress);
+    SetWindowTextW(GetDlgItem(h, 4), t);
+    InvalidateRect(h, 0, FALSE);
+    return 0;
+  }
   case WM_DRAWITEM: DrawButton((DRAWITEMSTRUCT*)l); return TRUE;
   case WM_MOUSEWHEEL:
     top += GET_WHEEL_DELTA_WPARAM(w) > 0 ? -1 : 1;
     Place(); return 0;
   case WM_LBUTTONDOWN:
     if (nrows > VISIBLE && (short)LOWORD(l) >= S(426)) SetCapture(h);
+    /* fall through */
   case WM_MOUSEMOVE:
     if (GetCapture() == h) {
       RECT c; GetClientRect(h, &c);
@@ -680,21 +785,45 @@ static LRESULT CALLBACK Proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     return 0;
   case WM_LBUTTONUP: ReleaseCapture(); return 0;
-  case WM_DONE:
-    busy = 0; Build((BOOL)w); UpdateTray();
+  case WM_DONE: {
+    static BOOL toldApp;
+    busy = 0; progress = -1; Build((BOOL)w); UpdateTray();
     if (fresh || (updates && GetForegroundWindow() != h)) Notify();
+    if (appVer[0] && !toldApp) {
+      toldApp = TRUE;
+      lstrcpyW(nid.szInfoTitle, L"Manager update available");
+      wsprintfW(nid.szInfo, L"Open the manager and click Update app to get %s.", appVer);
+      Balloon();
+    }
     return 0;
+  }
+  case WM_RESTART: {
+    static WCHAR exe[MAX_PATH];
+    GetModuleFileNameW(0, exe, MAX_PATH);
+    CloseHandle(one);
+    ShellExecuteW(0, 0, exe, 0, 0, SW_SHOWNORMAL);
+    DestroyWindow(h); return 0;
+  }
   case WM_TIMER: Start(L""); return 0;
   case WM_SHOWME: Show(); return 0;
   case WM_TRAY:
     if (l == WM_LBUTTONUP || l == WM_LBUTTONDBLCLK || l == NIN_BALLOONUSERCLICK) Show();
     else if (l == WM_RBUTTONUP) {
       HMENU menu = CreatePopupMenu(); POINT pt; int c;
-      AppendMenuW(menu, 0, 1, L"Open"); AppendMenuW(menu, 0, 2, L"Check now"); AppendMenuW(menu, 0, 3, L"Exit");
+      AppendMenuW(menu, 0, 1, L"Open"); AppendMenuW(menu, 0, 2, L"Check now");
+      if (appVer[0]) {
+        WCHAR item[64];
+        wsprintfW(item, L"Update manager to %s", appVer);
+        AppendMenuW(menu, 0, 4, item);
+      }
+      AppendMenuW(menu, 0, 3, L"Exit");
       GetCursorPos(&pt); SetForegroundWindow(h);
       c = TrackPopupMenu(menu, TPM_RETURNCMD, pt.x, pt.y, 0, h, 0);
       DestroyMenu(menu);
-      if (c == 1) Show(); else if (c == 2) Start(L""); else if (c == 3) { AutoStart(FALSE); DestroyWindow(h); }
+      if (c == 1) Show();
+      else if (c == 2) Start(L"");
+      else if (c == 3) { AutoStart(FALSE); DestroyWindow(h); }
+      else if (c == 4) Start(L"/selfupdate");
     }
     return 0;
   case WM_SIZE: if (w == SIZE_MINIMIZED) ShowWindow(h, SW_HIDE); return 0;
@@ -708,6 +837,7 @@ void WINAPI WinEntry(void) {
   int argc = 0; WCHAR** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   WNDCLASSW wc; MSG msg;
   SetProcessDPIAware();
+  if (argc > 1 && !lstrcmpW(argv[1], L"/selfupdate")) ExitProcess(SelfUpdate() ? 0 : 1);
   if (argc > 1 && (!lstrcmpW(argv[1], L"/update") || (argc > 2 &&
     (!lstrcmpW(argv[1], L"/install") || !lstrcmpW(argv[1], L"/remove"))))) {
     Elevated(argv[1], argc > 2 ? argv[2] : L"");
@@ -715,11 +845,16 @@ void WINAPI WinEntry(void) {
   }
   {
     BOOL tray = argc > 1 && !lstrcmpW(argv[1], L"/tray");
-    CreateMutexW(0, FALSE, L"PluginMgrOne");
+    one = CreateMutexW(0, FALSE, L"PluginMgrOne");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
       if (!tray) PostMessageW(FindWindowW(L"PluginMgr", 0), WM_SHOWME, 0, 0);
       ExitProcess(0);
     }
+  }
+  {
+    static WCHAR old[MAX_PATH + 8];
+    DWORD n = GetModuleFileNameW(0, old, MAX_PATH);
+    if (n && n < MAX_PATH) { lstrcatW(old, L".old"); DeleteFileW(old); }
   }
   AutoStart(TRUE);
   taskbarMsg = RegisterWindowMessageW(L"TaskbarCreated");

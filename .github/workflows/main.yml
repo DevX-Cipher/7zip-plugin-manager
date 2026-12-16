@@ -49,6 +49,11 @@ jobs:
 
           echo "version=$newVersion" >> $env:GITHUB_OUTPUT
 
+      - name: Write Version Header
+        shell: pwsh
+        run: |
+          Set-Content src/version.h '#define APP_VER L"${{ steps.version.outputs.version }}"'
+
       - name: Build Solution
         shell: cmd
         run: msbuild pm.slnx /p:Configuration=Release /p:Platform=x64
