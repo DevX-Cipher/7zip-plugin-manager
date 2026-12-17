@@ -9,13 +9,13 @@
 
 #include "version.h"
 
-#define REPO L"DevX-Cipher/7zip-plugin"
-#define API_URL  L"https://api.github.com/repos/" REPO L"/releases/latest"
-#define DESC_URL L"https://raw.githubusercontent.com/" REPO L"/HEAD/plugins.txt"
+#define REPO      L"DevX-Cipher/7zip-plugin"
+#define API_URL   L"https://api.github.com/repos/" REPO L"/releases/latest"
+#define DESC_URL  L"https://raw.githubusercontent.com/" REPO L"/HEAD/plugins.txt"
 #define DL_PREFIX L"https://github.com/" REPO L"/releases/download/"
-#define APP_REPO L"DevX-Cipher/7zip-plugin-manager"
-#define APP_API L"https://api.github.com/repos/" APP_REPO L"/releases/latest"
-#define APP_DL  L"https://github.com/" APP_REPO L"/releases/download/"
+#define APP_REPO  L"DevX-Cipher/7zip-plugin-manager"
+#define APP_API   L"https://api.github.com/repos/" APP_REPO L"/releases/latest"
+#define APP_DL    L"https://github.com/" APP_REPO L"/releases/download/"
 #ifndef BCRYPT_SHA256_ALG_HANDLE
 #define BCRYPT_SHA256_ALG_HANDLE ((BCRYPT_ALG_HANDLE)0x00000041)
 #endif
@@ -231,6 +231,8 @@ static BOOL Install(Plugin* x) {
   DWORD len, put = 0; HANDLE f; BOOL ok = FALSE;
   BYTE* d = Download(x->url, &len);
   if (!d) return FALSE;
+  wsprintfW(dst, L"%s\\Formats", dir);
+  CreateDirectoryW(dst, 0);   
   PathFor(dst, x->file, L""); PathFor(tmp, x->file, L".new");
   if (HashOk(d, len, x->sha)) {
     f = CreateFileW(tmp, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
