@@ -58,11 +58,43 @@ jobs:
         shell: cmd
         run: msbuild pm.slnx /p:Configuration=Release /p:Platform=x64
 
+      - name: Download Installer Maker CLI
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force tools | Out-Null
+          Invoke-WebRequest `
+            -Uri "https://github.com/DevX-Cipher/Installer-maker/releases/download/v1.0.1/installer-maker-cli.exe" `
+            -OutFile tools\installer-maker-cli.exe
+
+      - name: Create Installer
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}".TrimStart('v')
+
+          New-Item -ItemType Directory -Force installer\app, dist | Out-Null
+          Copy-Item x64\Release\pm.exe installer\app\
+
+          @"
+          name=pm
+          exe=pm.exe
+          source=installer\app
+          out=dist\setup.exe
+          publisher=DevX-Cipher
+          description=pm
+          launch=1
+          force=1
+          "@ | Set-Content installer.ini -Encoding utf8
+
+          .\tools\installer-maker-cli.exe --config installer.ini --version $ver
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.version }}
           target_commitish: ${{ github.sha }}
           name: ${{ steps.version.outputs.version }}
-          files: x64/Release/pm.exe
+          files: |
+            x64/Release/pm.exe
+            dist/setup.exe
           fail_on_unmatched_files: true
